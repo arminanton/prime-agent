@@ -70,7 +70,11 @@ export function streamFailureMessage(info: StreamFailureInfo, detail?: string): 
 export function classifyStreamFailure(providerErrorType?: string, status?: number): StreamFailureKind {
 	const type = providerErrorType?.toLowerCase() ?? "";
 	if (type === "refusal") return "refusal";
-	if (/sensitive|safety|prohibited_content|blocklist|spii|recitation|content.?filter|guardrail|flagged/.test(type)) {
+	if (
+		/sensitive|safety|prohibited_content|blocklist|spii|recitation|content.?filter|guardrail|flagged|policy_rejected|policy_violation/.test(
+			type,
+		)
+	) {
 		return "safety";
 	}
 	if (type.includes("overloaded") || status === 529) return "overloaded";
@@ -167,6 +171,11 @@ function extractStreamFailureParts(error: unknown): { info: StreamFailureInfo; d
 		typeof err.retryAfterMs === "number" && err.retryAfterMs >= 0 ? err.retryAfterMs : parseRetryAfterMs(headers);
 
 	let kind = classifyStreamFailure(providerErrorType ?? error.message, status);
+	const detail = typeof bodyMessage === "string" ? bodyMessage : error.message;
+	const explicitSafetyRejection = /blocked by (?:our|the) safety systems|potentially unintended activity/i.test(
+		detail,
+	);
+	if (explicitSafetyRejection) kind = "safety";
 	// Message text is too weak for these verdicts: without a structured type, only the status decides.
 	if ((kind === "auth" || kind === "permission") && providerErrorType === undefined) {
 		kind = classifyStreamFailure(undefined, status);
@@ -180,7 +189,7 @@ function extractStreamFailureParts(error: unknown): { info: StreamFailureInfo; d
 			requestId,
 			...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
 		},
-		detail: typeof bodyMessage === "string" ? bodyMessage : undefined,
+		detail: typeof bodyMessage === "string" || explicitSafetyRejection ? detail : undefined,
 	};
 }
 

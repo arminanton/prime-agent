@@ -73,10 +73,11 @@ type DaemonVersionProbe =
 	| { status: "stale"; hello: DaemonHello }
 	| { status: "unresponsive" };
 
+// Schema31 only adds capability-gated native controls; schema30 sessions can remain attached.
 function isCurrentDaemonHello(hello: DaemonHello): boolean {
 	return (
 		hello.protocol.version === DAEMON_PROTOCOL_VERSION &&
-		hello.schemaId === DAEMON_SCHEMA_ID &&
+		(hello.schemaId === DAEMON_SCHEMA_ID || hello.schemaId === "protocol-7-schema-30-f908f493c9e1") &&
 		hello.appVersion === VERSION
 	);
 }

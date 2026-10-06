@@ -94,6 +94,24 @@ describe("extractStreamFailureInfo", () => {
 		expect(extractStreamFailureInfo(new StreamFailureError("x", info))).toBe(info);
 	});
 
+	test.each([
+		[
+			"This request was blocked by our safety systems. Reason: Potentially unintended activity.",
+			"bad_gateway",
+			"safety",
+		],
+		["Rejected by upstream policy", "upstream_policy_rejected", "safety"],
+		["Temporary gateway failure", "bad_gateway", "server_error"],
+	])("preserves a terminal policy rejection despite gateway wrapping: %s", (message, code, kind) => {
+		const error = Object.assign(new Error(message), { code, status: 502, requestID: "req_native" });
+		expect(extractStreamFailureInfo(error)).toMatchObject({
+			kind,
+			providerErrorType: code,
+			status: 502,
+			requestId: "req_native",
+		});
+	});
+
 	test("extracts status, nested error type, and request id from SDK-shaped errors", () => {
 		const sdkError = Object.assign(new Error("529 overloaded"), {
 			status: 529,

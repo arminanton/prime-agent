@@ -1612,6 +1612,32 @@ describe("fast mode", () => {
 		};
 	}
 
+	it("preserves terminal safety classification from a native response.failed frame", async () => {
+		const message = "This request was blocked by our safety systems. Reason: Potentially unintended activity.";
+		global.fetch = vi.fn(
+			async () =>
+				new Response(
+					`data: ${JSON.stringify({ type: "response.failed", response: { error: { code: "bad_gateway", message } } })}\n\n`,
+					{ status: 200, headers: { "content-type": "text/event-stream" } },
+				),
+		) as typeof fetch;
+		const model = fastModeModel(
+			"openai-codex",
+			"gpt-6.1-sol",
+			"openai-codex-responses",
+		) as Model<"openai-codex-responses">;
+		const result = await streamOpenAICodexResponses(
+			model,
+			{ messages: [] },
+			{ apiKey: mockToken(), transport: "sse" },
+		).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Potentially unintended activity");
+		expect(
+			result.diagnostics?.find((diagnostic) => diagnostic.type === "provider_stream_failure")?.details,
+		).toMatchObject({ kind: "safety", providerErrorType: "bad_gateway" });
+	});
+
 	it.each([
 		{ provider: "openai-codex", id: "gpt-5.4", api: "openai-codex-responses" as Api, supported: true },
 		{ provider: "openai-codex", id: "gpt-5.5", api: "openai-codex-responses" as Api, supported: true },
