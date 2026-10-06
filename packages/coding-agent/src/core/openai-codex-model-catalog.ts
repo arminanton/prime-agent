@@ -10,6 +10,7 @@ interface NativeModel {
 	supported_in_api?: unknown;
 	input_modalities?: unknown;
 	supported_reasoning_levels?: unknown;
+	service_tiers?: unknown;
 }
 // API documentation supplies a planning budget when the OAuth catalog omits output maxima.
 // This is not a verified ChatGPT output cap.
@@ -59,6 +60,13 @@ export function decodeCodexCatalog(value: unknown, existing: Model<Api>[], baseU
 			baseUrl,
 			reasoning: levels.length > 0,
 			thinkingLevelMap,
+			...(Array.isArray(native.service_tiers)
+				? {
+						nativeServiceTiers: native.service_tiers.flatMap((tier) =>
+							tier && typeof tier === "object" && "id" in tier && typeof tier.id === "string" ? [tier.id] : [],
+						),
+					}
+				: {}),
 			input:
 				Array.isArray(native.input_modalities) && native.input_modalities.includes("image")
 					? ["text", "image"]

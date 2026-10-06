@@ -71,7 +71,13 @@ export function supportsServiceTier<TApi extends Api>(model: Model<TApi>, tier: 
 		model.id === "gpt-5.6" ||
 		model.id === "gpt-6-astra" ||
 		model.id.startsWith("gpt-5.6-");
-	if (tier === "fast") return codexResponses && model.id.startsWith("gpt-");
+	if (tier === "fast") {
+		return (
+			codexResponses &&
+			model.id.startsWith("gpt-") &&
+			(model.nativeServiceTiers === undefined || model.nativeServiceTiers.includes("priority"))
+		);
+	}
 	if (tier === "priority") return (codexResponses && model.id.startsWith("gpt-")) || eligibleId;
 	// Flex processing is an API-key feature; the ChatGPT (Codex OAuth) backend has no flex tier.
 	return tier === "flex" && eligibleId && openaiResponses;

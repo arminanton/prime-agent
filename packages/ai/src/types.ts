@@ -438,6 +438,8 @@ export interface Model<TApi extends Api> {
 	 * Missing keys use provider defaults. null marks a level as unsupported.
 	 */
 	thinkingLevelMap?: ThinkingLevelMap;
+	/** Actual native wire tier IDs; speed labels are not entitlement evidence. */
+	nativeServiceTiers?: readonly string[];
 	input: ("text" | "image")[];
 	cost: {
 		input: number; // $/million tokens

@@ -13,8 +13,15 @@ describe("native Codex catalog", () => {
 						max_context_window: 872000,
 						supported_reasoning_levels: [{ effort: "low" }, { effort: "max" }, { effort: "ultra" }],
 						input_modalities: ["text", "image"],
+						service_tiers: [{ id: "priority", name: "Fast" }],
 					},
-					{ slug: "gpt-5.5", visibility: "hide", context_window: 272000 },
+					{
+						slug: "gpt-5.5",
+						visibility: "hide",
+						context_window: 272000,
+						service_tiers: [],
+						additional_speed_tiers: ["fast"],
+					},
 					{ slug: "gpt-reserve", visibility: "hide", max_context_window: 872000 },
 					{ slug: "not-entitled", supported_in_api: false, context_window: 872000 },
 				],
@@ -29,6 +36,8 @@ describe("native Codex catalog", () => {
 		expect(getSupportedThinkingLevels(models[0])).toEqual(["low", "max", "ultra"]);
 		expect(supportsServiceTier(models[0], "priority")).toBe(true);
 		expect(supportsServiceTier(models[0], "fast")).toBe(true);
+		expect(supportsServiceTier(models[1], "fast")).toBe(false);
+		expect(supportsServiceTier(models[1], "priority")).toBe(true);
 	});
 	it("prefers explicitly advertised output limits without confusing truncation with output", () => {
 		const [model] = decodeCodexCatalog(
