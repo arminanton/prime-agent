@@ -7,6 +7,7 @@ import { clampServiceTier, supportsFastMode } from "../src/models.js";
 import {
 	getOpenAICodexWebSocketDebugStats,
 	resetOpenAICodexWebSocketDebugStats,
+	resolveCodexWireServiceTier,
 	streamOpenAICodexResponses,
 	streamSimpleOpenAICodexResponses,
 } from "../src/providers/openai-codex-responses.js";
@@ -586,7 +587,7 @@ describe("openai-codex streaming", () => {
 				}
 				if (url === "https://chatgpt.com/backend-api/codex/responses") {
 					const body = JSON.parse(String(init?.body)) as { service_tier?: string };
-					expect(body.service_tier).toBe(serviceTier);
+					expect(body.service_tier).toBe(serviceTier === "fast" ? "priority" : serviceTier);
 					return new Response(stream, {
 						status: 200,
 						headers: { "content-type": "text/event-stream" },
@@ -1680,4 +1681,14 @@ describe("fast mode", () => {
 		const model = api ? fastModeModel(provider, id, api) : undefined;
 		expect(clampServiceTier(model, tier)).toBe(expected);
 	});
+});
+
+it.each([
+	["https://chatgpt.com/backend-api", "priority"],
+	["https://api.openai.com/v1", "fast"],
+	["https://example.com/backend-api", "fast"],
+	["http://chatgpt.com/backend-api", "fast"],
+] as const)("maps logical Fast only on the native OAuth endpoint %s", (baseUrl, expected) => {
+	expect(resolveCodexWireServiceTier("fast", baseUrl)).toBe(expected);
+	expect(resolveCodexWireServiceTier("priority", baseUrl)).toBe("priority");
 });

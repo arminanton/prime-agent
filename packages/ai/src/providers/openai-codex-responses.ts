@@ -310,7 +310,7 @@ function buildRequestBody(
 	}
 
 	if (options?.serviceTier !== undefined) {
-		body.service_tier = options.serviceTier;
+		body.service_tier = resolveCodexWireServiceTier(options.serviceTier, model.baseUrl);
 	}
 
 	if (context.tools && context.tools.length > 0) {
@@ -341,6 +341,17 @@ function resolveCodexServiceTier(
 		return requestServiceTier;
 	}
 	return responseServiceTier ?? requestServiceTier;
+}
+
+/** Native Codex calls the priority service tier Fast; the speed label is not a wire tier. */
+export function resolveCodexWireServiceTier(serviceTier: ServiceTier, baseUrl?: string): ServiceTier {
+	const url = new URL(resolveCodexUrl(baseUrl));
+	return serviceTier === "fast" &&
+		url.protocol === "https:" &&
+		url.hostname === "chatgpt.com" &&
+		url.pathname === "/backend-api/codex/responses"
+		? "priority"
+		: serviceTier;
 }
 
 function resolveCodexUrl(baseUrl?: string): string {
