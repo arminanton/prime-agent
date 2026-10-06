@@ -14,6 +14,7 @@ import {
 	isDaemonCommandEnvelope,
 	isSessionPlaneDaemonCommand,
 	isSessionSummary,
+	meetsDaemonCommandCompatibility,
 	salvageDaemonCommandId,
 	WORKER_DAEMON_COMMAND_TYPES,
 } from "../src/modes/daemon/daemon-protocol.js";
@@ -68,8 +69,43 @@ describe("daemon protocol helpers", () => {
 		else expect(DAEMON_DEFAULT_SERVER_CAPABILITIES).not.toContain(capability);
 	});
 
+	it("rejects native controls on an old daemon while retaining legacy client commands", () => {
+		const old = { protocol: DAEMON_PROTOCOL_INFO, schemaRevision: 30, serverCapabilities: [] };
+		const modern = {
+			protocol: DAEMON_PROTOCOL_INFO,
+			schemaRevision: 31,
+			serverCapabilities: DAEMON_DEFAULT_SERVER_CAPABILITIES,
+		};
+		const native = { type: "set_thinking_level", activeSessionId: "s", level: "ultra" } as const;
+		const legacy = { type: "set_service_tier", activeSessionId: "s", serviceTier: "priority" } as const;
+		expect(getDaemonCommandCompatibilities(native).every((gate) => meetsDaemonCommandCompatibility(old, gate))).toBe(
+			false,
+		);
+		expect(
+			getDaemonCommandCompatibilities(native).every((gate) => meetsDaemonCommandCompatibility(modern, gate)),
+		).toBe(true);
+		expect(
+			getDaemonCommandCompatibilities(legacy).every((gate) => meetsDaemonCommandCompatibility(modern, gate)),
+		).toBe(true);
+	});
+
 	// Field-conditional gates: the same command carries a higher floor only when an opt-in field is present.
 	it.each([
+		[
+			"native ultra effort",
+			{ type: "set_thinking_level", activeSessionId: "s", level: "ultra" },
+			[{ minProtocol: 7, minSchemaRevision: 31, capability: "native_codex_controls" }, { minProtocol: 7 }],
+		],
+		[
+			"native fast tier",
+			{ type: "set_service_tier", activeSessionId: "s", serviceTier: "fast" },
+			[{ minProtocol: 7, minSchemaRevision: 31, capability: "native_codex_controls" }, { minProtocol: 7 }],
+		],
+		[
+			"legacy priority",
+			{ type: "set_service_tier", activeSessionId: "s", serviceTier: "priority" },
+			[{ minProtocol: 7 }],
+		],
 		["create without a telemetry policy", { type: "create", config: { cwd: "/tmp" } }, [{ minProtocol: 7 }]],
 		[
 			"create carrying a telemetry policy",

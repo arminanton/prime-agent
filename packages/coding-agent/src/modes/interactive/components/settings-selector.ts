@@ -23,6 +23,7 @@ const SETTINGS_SUBMENU_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 const SERVICE_TIER_OPTIONS: SelectItem[] = [
 	{ value: "default", label: "default", description: "Standard processing" },
 	{ value: "flex", label: "flex", description: "Cheaper, slower, may hit capacity limits" },
+	{ value: "fast", label: "fast", description: "Native fast processing" },
 	{ value: "priority", label: "priority", description: "Faster, more expensive (fast mode)" },
 	{ value: "auto", label: "auto", description: "Provider picks the tier" },
 ];
@@ -35,6 +36,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning",
 	xhigh: "Very deep reasoning",
 	max: "Maximum reasoning",
+	ultra: "Native ultra reasoning (where advertised)",
 };
 
 export interface SettingsConfig {

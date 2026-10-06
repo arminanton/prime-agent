@@ -10,6 +10,7 @@ import { isValidThinkingLevel } from "../cli/args.js";
 import { APP_NAME } from "../config.js";
 import { getPreferredDefaultModelId, resolvePreferredDefaultModel } from "./default-model-catalog.js";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.js";
+import { normalizeCopilotModelApi } from "./github-copilot-model.js";
 import type { ModelRegistry } from "./model-registry.js";
 import { isPrivatePrimeInferenceModel } from "./prime-inference-models.js";
 
@@ -188,11 +189,14 @@ function buildFallbackModel(provider: string, modelId: string, availableModels: 
 		? (providerModels.find((m) => m.id === defaultId) ?? providerModels[0])
 		: providerModels[0];
 
-	return {
-		...baseModel,
-		id: modelId,
-		name: modelId,
-	};
+	return normalizeCopilotModelApi(
+		{
+			...baseModel,
+			id: modelId,
+			name: modelId,
+		},
+		{ synthesized: true },
+	);
 }
 
 function findPreferredDefaultModel(availableModels: Model<Api>[], preferredId?: string): Model<Api> | undefined {

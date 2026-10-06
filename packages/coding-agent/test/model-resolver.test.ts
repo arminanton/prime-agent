@@ -81,6 +81,39 @@ describe("resolveModelScopeFromModels", () => {
 });
 
 describe("resolveCliModel", () => {
+	test("normalizes unknown Copilot ids without changing explicit catalog entries", async () => {
+		const template: AnyModel = {
+			...model({ id: "gpt-5.4", provider: "github-copilot" }),
+			api: "openai-responses",
+			thinkingLevelMap: { off: null, low: "low" },
+			compat: { sendSessionIdHeader: false },
+		};
+		const registry = cliRegistry([template]);
+		const result = resolveCliModel({ cliProvider: "github-copilot", cliModel: "gpt-4.1", modelRegistry: registry });
+		expect(result.model).toMatchObject({ id: "gpt-4.1", api: "openai-completions", baseUrl: template.baseUrl });
+		expect(result.model?.compat).toBeUndefined();
+		expect(result.model?.reasoning).toBe(false);
+		expect(result.model?.thinkingLevelMap).toBeUndefined();
+		expect(result.model?.contextWindow).toBe(template.contextWindow);
+		expect(result.model?.maxTokens).toBe(template.maxTokens);
+		expect(template.reasoning).toBe(true);
+		expect(template.thinkingLevelMap).toEqual({ off: null, low: "low" });
+		expect(template.api).toBe("openai-responses");
+		const saved = await findInitialModel({
+			defaultProvider: "github-copilot",
+			defaultModelId: "gpt-4.1",
+			scopedModels: [],
+			isContinuing: false,
+			modelRegistry: { refreshAvailableModels: async () => [template] } as unknown as InitialRegistry,
+		});
+		expect(saved.model?.api).toBe("openai-completions");
+		const explicit = { ...template, id: "gpt-4.1" };
+		expect(
+			resolveCliModel({ cliProvider: "github-copilot", cliModel: "gpt-4.1", modelRegistry: cliRegistry([explicit]) })
+				.model,
+		).toBe(explicit);
+	});
+
 	test.each<
 		[
 			string,

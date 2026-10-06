@@ -1,0 +1,2 @@
+- Fixed GitHub Copilot named-model requests to use the CLI identity, preserve Claude output limits and Gemini continuation data, and retry supported request-field corrections once.
+- Changed GitHub Copilot login to ask before accepting live model policies.

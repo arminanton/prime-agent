@@ -71,7 +71,8 @@ export function supportsServiceTier<TApi extends Api>(model: Model<TApi>, tier: 
 		model.id === "gpt-5.6" ||
 		model.id === "gpt-6-astra" ||
 		model.id.startsWith("gpt-5.6-");
-	if (tier === "priority") return eligibleId;
+	if (tier === "fast") return codexResponses && model.id.startsWith("gpt-");
+	if (tier === "priority") return (codexResponses && model.id.startsWith("gpt-")) || eligibleId;
 	// Flex processing is an API-key feature; the ChatGPT (Codex OAuth) backend has no flex tier.
 	return tier === "flex" && eligibleId && openaiResponses;
 }
@@ -106,7 +107,16 @@ export function calculateCost<TApi extends Api>(
 	return usage.cost;
 }
 
-const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+	"ultra",
+];
 
 export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThinkingLevel[] {
 	if (!model.reasoning) return ["off"];
@@ -114,7 +124,7 @@ export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>)
 	return EXTENDED_THINKING_LEVELS.filter((level) => {
 		const mapped = model.thinkingLevelMap?.[level];
 		if (mapped === null) return false;
-		if (level === "xhigh" || level === "max") return mapped !== undefined;
+		if (level === "xhigh" || level === "max" || level === "ultra") return mapped !== undefined;
 		return true;
 	});
 }

@@ -12,6 +12,7 @@ function getServiceTierCostMultiplier(modelId: string, serviceTier: ServiceTier 
 		case "flex":
 			return 0.5;
 		case "priority":
+		case "fast":
 			return modelId === "gpt-5.5" ? 2.5 : 2;
 		default:
 			return 1;
