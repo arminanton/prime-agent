@@ -11,6 +11,7 @@ import { appendAssistantMessageDiagnostic, extractDiagnosticError } from "./diag
 export type StreamFailureKind =
 	| "refusal"
 	| "safety"
+	| "uncertain_acceptance"
 	| "overloaded"
 	| "rate_limit"
 	| "server_error"
@@ -45,6 +46,7 @@ export class StreamFailureError extends Error {
 const KIND_MESSAGES: Record<StreamFailureKind, string> = {
 	refusal: "Model refused to respond",
 	safety: "Response blocked by provider safety filters",
+	uncertain_acceptance: "Upstream acceptance is uncertain; check the result before retrying",
 	overloaded: "Provider overloaded",
 	rate_limit: "Provider rate limit exceeded",
 	server_error: "Provider server error",
@@ -69,6 +71,7 @@ export function streamFailureMessage(info: StreamFailureInfo, detail?: string): 
 
 export function classifyStreamFailure(providerErrorType?: string, status?: number): StreamFailureKind {
 	const type = providerErrorType?.toLowerCase() ?? "";
+	if (type === "upstream_acceptance_uncertain") return "uncertain_acceptance";
 	if (type === "refusal") return "refusal";
 	if (
 		/sensitive|safety|prohibited_content|blocklist|spii|recitation|content.?filter|guardrail|flagged|policy_rejected|policy_violation/.test(
@@ -176,6 +179,13 @@ function extractStreamFailureParts(error: unknown): { info: StreamFailureInfo; d
 		detail,
 	);
 	if (explicitSafetyRejection) kind = "safety";
+	if (
+		[body?.type, body?.code, err.code].some(
+			(value) => typeof value === "string" && value.toLowerCase() === "upstream_acceptance_uncertain",
+		)
+	) {
+		kind = "uncertain_acceptance";
+	}
 	// Message text is too weak for these verdicts: without a structured type, only the status decides.
 	if ((kind === "auth" || kind === "permission") && providerErrorType === undefined) {
 		kind = classifyStreamFailure(undefined, status);

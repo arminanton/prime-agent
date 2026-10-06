@@ -71,7 +71,13 @@ export function isPermanentProviderFailureKind(
 	if (kind === "invalid_request" && status === 404) {
 		return false;
 	}
-	if (kind === "invalid_request" || kind === "refusal" || kind === "permission" || kind === "safety") {
+	if (
+		kind === "invalid_request" ||
+		kind === "refusal" ||
+		kind === "permission" ||
+		kind === "safety" ||
+		kind === "uncertain_acceptance"
+	) {
 		return true;
 	}
 	return retriesPerformed > 0 && kind === "auth";

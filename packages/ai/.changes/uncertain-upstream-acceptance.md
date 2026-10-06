@@ -1,0 +1,1 @@
+- Stopped automatic retries and backup-model replay when the upstream explicitly reports uncertain request acceptance, while preserving ordinary gateway timeout retries.

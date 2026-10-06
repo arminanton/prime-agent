@@ -63,6 +63,8 @@ describe("classifyStreamFailure", () => {
 		["invalid_request_error", undefined, "invalid_request"],
 		["api_error", undefined, "server_error"],
 		[undefined, 503, "server_error"],
+		["upstream_acceptance_uncertain", 504, "uncertain_acceptance"],
+		[undefined, 504, "server_error"],
 		["something_else", undefined, "unknown"],
 	])("classifies %s / %s as %s", (type, status, expected) => {
 		expect(classifyStreamFailure(type, status)).toBe(expected);
@@ -109,6 +111,24 @@ describe("extractStreamFailureInfo", () => {
 			providerErrorType: code,
 			status: 502,
 			requestId: "req_native",
+		});
+	});
+
+	test("keeps an uncertainty code terminal beneath a generic SDK error type", () => {
+		const error = Object.assign(new Error("gateway failure"), {
+			status: 504,
+			requestID: "req_uncertain",
+			error: {
+				type: "server_error",
+				code: "upstream_acceptance_uncertain",
+				message: "Request may still be processing",
+			},
+		});
+		expect(extractStreamFailureInfo(error)).toMatchObject({
+			kind: "uncertain_acceptance",
+			status: 504,
+			providerErrorType: "server_error",
+			requestId: "req_uncertain",
 		});
 	});
 
