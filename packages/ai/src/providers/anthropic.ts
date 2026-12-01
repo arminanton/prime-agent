@@ -46,6 +46,12 @@ import {
 	streamFailureMessage,
 	truncateRawPayload,
 } from "../utils/stream-failure.js";
+import {
+	isThinkingSignatureError,
+	sanitizeApiKeyHeaders,
+	sanitizeApiKeyParams,
+	withoutReplayedThinking,
+} from "./anthropic-api-key-sanitize.js";
 
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import {
@@ -502,6 +508,13 @@ async function createWithCopilotAdjustment(
 	try {
 		return await send(params);
 	} catch (error) {
+		// A replayed thinking block whose signature no longer matches this request's
+		// prefix (system/tools/history changed, e.g. after a model or context switch):
+		// drop replayed thinking blocks and retry once instead of failing the turn.
+		if (isThinkingSignatureError(error)) {
+			const healed = withoutReplayedThinking(params);
+			if (healed) return await send(healed);
+		}
 		if (model.provider !== "github-copilot" || !isAdjustableCopilotError(error)) throw error;
 		const message = error instanceof Error ? error.message : String(error);
 		const cap = parseCopilotOutputCapError(message);
@@ -599,6 +612,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
 				params = nextParams as MessageCreateParamsStreaming;
+			}
+			if (!isOAuth && !options?.client && isAnthropicApiKeyTarget(model)) {
+				params = sanitizeApiKeyParams(params);
 			}
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
@@ -853,6 +869,9 @@ function supportsAdaptiveThinking(modelId: string): boolean {
 		modelId.includes("sonnet-4-6") ||
 		modelId.includes("sonnet-4.6") ||
 		modelId.includes("sonnet-5") ||
+		// Haiku 5.5 rejects legacy budget thinking: "thinking.type.enabled is not supported".
+		modelId.includes("haiku-5-5") ||
+		modelId.includes("haiku-5.5") ||
 		modelId.includes("fable-5") ||
 		modelId.includes("mythos-5") ||
 		modelId.includes("mythos-preview")
@@ -974,6 +993,11 @@ function copilotCliThinkingBudget(level: ThinkingLevel): number {
 	}
 }
 
+/** Anthropic's own API (directly or through a local proxy) with a Console API key. */
+function isAnthropicApiKeyTarget(model: Model<"anthropic-messages">): boolean {
+	return model.provider === "anthropic" || /(^|\/\/)api\.anthropic\.com/i.test(model.baseUrl ?? "");
+}
+
 function isOAuthToken(apiKey: string): boolean {
 	return apiKey.includes("sk-ant-oat");
 }
@@ -1064,6 +1088,15 @@ function createClient(
 		return { client, isOAuthToken: true };
 	}
 
+	const apiKeyHeaders = mergeHeaders(
+		{
+			accept: "application/json",
+			"anthropic-dangerous-direct-browser-access": "true",
+			...(betaFeatures.length > 0 ? { "anthropic-beta": betaFeatures.join(",") } : {}),
+		},
+		model.headers,
+		optionsHeaders,
+	);
 	const client = new Anthropic({
 		maxRetries: 0,
 		apiKey,
@@ -1072,15 +1105,7 @@ function createClient(
 		defaultHeaders: withOpenCodeHeaders(
 			model.provider,
 			sessionId,
-			mergeHeaders(
-				{
-					accept: "application/json",
-					"anthropic-dangerous-direct-browser-access": "true",
-					...(betaFeatures.length > 0 ? { "anthropic-beta": betaFeatures.join(",") } : {}),
-				},
-				model.headers,
-				optionsHeaders,
-			),
+			isAnthropicApiKeyTarget(model) ? sanitizeApiKeyHeaders(apiKeyHeaders) : apiKeyHeaders,
 		),
 	});
 
