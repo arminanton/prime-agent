@@ -152,6 +152,31 @@ function extractText(messages: AgentMessage[]): string {
 // Unit tests
 // ============================================================================
 
+describe("estimateContextTokens", () => {
+	it.each([
+		["same compressed route", "anthropic", "claude-sonnet-4-5", 151, 1],
+		["different model", "anthropic", "another-model", 1002, null],
+		["different provider", "another-provider", "claude-sonnet-4-5", 1002, null],
+	])("uses current-route history for %s", (_label, provider, id, tokens, lastUsageIndex) => {
+		const messages = [createUserMessage("x".repeat(4000)), createAssistantMessage("ok"), createUserMessage("next")];
+		const estimate = estimateContextTokens(messages, { provider, id });
+		expect(estimate.tokens).toBe(tokens);
+		expect(estimate.lastUsageIndex).toBe(lastUsageIndex);
+	});
+
+	it("does not resurrect older matching usage after a compressed route and failed switch", () => {
+		const old = { ...createAssistantMessage("old"), provider: "codex", model: "large" };
+		const error = { ...old, stopReason: "error" as const, content: [] };
+		const messages = [old, createUserMessage("x".repeat(4000)), createAssistantMessage("ok"), error];
+		const estimate = estimateContextTokens(messages, { provider: "codex", id: "large" });
+		expect(estimate.tokens).toBe(1002);
+		expect(estimate.lastUsageIndex).toBeNull();
+		expect(shouldCompact(estimate.tokens, 1000, { enabled: true, reserveTokens: 10, keepRecentTokens: 10 })).toBe(
+			true,
+		);
+	});
+});
+
 describe("shouldCompact", () => {
 	const settings: CompactionSettings = { enabled: true, reserveTokens: 10000, keepRecentTokens: 20000 };
 
@@ -380,6 +405,114 @@ describe("prepareCompaction recency anchor", () => {
 // ============================================================================
 // Integration tests with real session data
 // ============================================================================
+
+describe("bounded summary requests", () => {
+	it("accepts successful summary usage above local context metadata without retry", async () => {
+		const model = { provider: "faux", id: "faux-1", contextWindow: 4096, maxTokens: 512 } as Model<string>;
+		completeSimpleMock.mockReset().mockResolvedValue({
+			...fauxAssistantMessage("Accepted checkpoint"),
+			usage: createMockUsage(5000, 100),
+		});
+		const result = await compact(
+			{
+				firstKeptEntryId: "retained",
+				messagesToSummarize: [createUserMessage("Summarize this")],
+				turnPrefixMessages: [],
+				isSplitTurn: false,
+				tokensBefore: 5000,
+				fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+				settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 512 },
+			},
+			model,
+			"test-key",
+		);
+		expect(result.summary).toBe("Accepted checkpoint");
+		expect(result.usage?.input).toBe(5000);
+		expect(completeSimpleMock).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		{ contextWindow: 8192, recover: true },
+		{ contextWindow: 0, recover: true },
+		{ contextWindow: 8192, recover: false },
+	])("adapts provider overflow with bounded attempts: %j", async ({ contextWindow, recover }) => {
+		const model = { provider: "faux", id: "faux-1", contextWindow, maxTokens: 512 } as Model<string>;
+		const preparation = {
+			firstKeptEntryId: "retained",
+			messagesToSummarize: [createUserMessage("x".repeat(5000))],
+			turnPrefixMessages: [],
+			isSplitTurn: false,
+			tokensBefore: 2000,
+			fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+			settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 512 },
+		};
+		const lengths: number[] = [];
+		completeSimpleMock.mockReset().mockImplementation((_model, context) => {
+			lengths.push(context.messages[0].content[0].text.length);
+			return lengths.length === 1 || !recover
+				? { ...fauxAssistantMessage(""), stopReason: "error", errorMessage: "context_length_exceeded" }
+				: { ...fauxAssistantMessage("Checkpoint"), usage: createMockUsage(10, 5) };
+		});
+		const result = compact(preparation, model, "test-key");
+		if (recover) {
+			expect((await result).usage?.input).toBe(10 * (lengths.length - 1));
+			expect(lengths.length).toBeGreaterThan(2);
+		} else {
+			await expect(result).rejects.toThrow(/context budget|context overflow/);
+			expect(lengths.length).toBeLessThanOrEqual(6);
+		}
+		expect(lengths.slice(1).every((length) => length <= Math.floor(lengths[0] / 2))).toBe(true);
+	});
+
+	it.each([false, true])("bounds oversized serialized arguments and merges (split=%s)", async (split) => {
+		const model = { provider: "faux", id: "faux-1", contextWindow: 4096, maxTokens: 512 } as Model<string>;
+		const payload = `START${"😀argument".repeat(12000)}END`;
+		const messages = [createAssistantMessage([toolCall("huge", "ipython", { code: payload })])];
+		const preparation = {
+			firstKeptEntryId: "retained",
+			messagesToSummarize: messages,
+			turnPrefixMessages: split ? messages : [],
+			isSplitTurn: split,
+			tokensBefore: 100000,
+			previousSummary: "previous fact",
+			recentStateAnchor: "newest state",
+			fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+			settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 512 },
+		};
+		const prompts: string[] = [];
+		completeSimpleMock.mockReset().mockImplementation((_model, context, options) => {
+			const prompt = context.messages[0].content[0].text as string;
+			prompts.push(prompt);
+			expect(Math.ceil(prompt.length / 4) + Math.ceil(context.systemPrompt.length / 4)).toBeLessThanOrEqual(
+				0.8 * (model.contextWindow - options.maxTokens - 256),
+			);
+			expect(prompt).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+			return { ...fauxAssistantMessage("Reduced checkpoint".repeat(100)), usage: createMockUsage(10, 5) };
+		});
+		let identities = 0;
+		const result = await compact(
+			preparation,
+			model,
+			"test-key",
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			async (call) => {
+				identities++;
+				return call({ identity: String(identities) });
+			},
+		);
+		expect(prompts.length).toBeGreaterThan(2);
+		expect(identities).toBe(prompts.length);
+		expect(prompts.join("")).toContain("START");
+		expect(prompts.join("")).toContain("END");
+		expect(prompts.join("")).toContain("previous fact");
+		expect(prompts.join("")).toContain("newest state");
+		expect(result.usage?.input).toBe(10 * prompts.length);
+		expect(result.firstKeptEntryId).toBe("retained");
+	});
+});
 
 describe("Large session fixture", () => {
 	it("should parse the large session", () => {

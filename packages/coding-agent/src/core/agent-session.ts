@@ -3764,7 +3764,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const contextTokens = this._getThresholdContextTokens(context.message, compactionTimestamp);
+		const contextTokens = this._getThresholdContextTokens(compactionTimestamp);
 		if (contextTokens === undefined || !shouldCompact(contextTokens, contextWindow, settings)) {
 			return false;
 		}
@@ -10104,12 +10104,9 @@ export class AgentSession {
 	 * @param assistantMessage The assistant message to check
 	 * @param skipAbortedCheck If false, include aborted messages (for pre-prompt check). Default: true
 	 */
-	private _getThresholdContextTokens(
-		assistantMessage: AssistantMessage,
-		compactionTimestamp: number | undefined,
-	): number | undefined {
+	private _getThresholdContextTokens(compactionTimestamp: number | undefined): number | undefined {
 		const messages = this.agent.state.messages;
-		const estimate = estimateContextTokens(messages);
+		const estimate = estimateContextTokens(messages, this.model);
 		if (estimate.lastUsageIndex !== null) {
 			// Verify the usage source is post-compaction. Kept pre-compaction messages
 			// have stale usage reflecting the old (larger) context and would falsely
@@ -10124,8 +10121,9 @@ export class AgentSession {
 			}
 			return estimate.tokens;
 		}
-		if (assistantMessage.stopReason === "error") return undefined;
-		return calculateContextTokens(assistantMessage.usage);
+		// A model switch invalidates the usage anchor. Use all retained history
+		// even when the new provider has only returned overflow errors.
+		return estimate.tokens;
 	}
 
 	private async _checkCompaction(
@@ -10217,7 +10215,7 @@ export class AgentSession {
 		// Case 3: Threshold - context is getting large.
 		// Use the full-session estimate so messages appended after the last successful
 		// assistant usage are included, matching the /usage context display.
-		const contextTokens = this._getThresholdContextTokens(assistantMessage, compactionTimestamp);
+		const contextTokens = this._getThresholdContextTokens(compactionTimestamp);
 		if (contextTokens === undefined) return false;
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
 			if (queueAutonomousContinuation && this._queueGoalContinuationForThresholdCompaction(assistantMessage)) {
@@ -14854,7 +14852,7 @@ export class AgentSession {
 			}
 		}
 
-		const estimate = estimateContextTokens(this.messages);
+		const estimate = estimateContextTokens(this.messages, model);
 		const percent = (estimate.tokens / contextWindow) * 100;
 
 		return {

@@ -548,6 +548,22 @@ describe("AgentSession compaction", () => {
 				return successful;
 			},
 		},
+		...([false, true] as const).map((hasStaleUsage) => ({
+			name: hasStaleUsage ? "a compressed previous model" : "oversized history without usage",
+			options: thresholdOptions as HarnessOptions,
+			triggers: true,
+			setup: (harness: Harness) => {
+				const failed = createAssistant(harness, { stopReason: "error", errorMessage: "529 overloaded" });
+				const stale = { ...createAssistant(harness, { totalTokens: 1000 }), model: "previous-model" };
+				harness.session.agent.state.messages = [
+					userMessage("x".repeat(800_000), Date.now() - 1000),
+					...(hasStaleUsage ? [stale] : []),
+					failed,
+				];
+				expect(harness.session.getContextUsage()?.tokens).toBeGreaterThanOrEqual(200_000);
+				return failed;
+			},
+		})),
 		{
 			name: "an error message with no prior usage",
 			options: {} as HarnessOptions,
