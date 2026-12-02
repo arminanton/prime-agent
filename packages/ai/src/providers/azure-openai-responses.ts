@@ -46,7 +46,7 @@ function resolveDeploymentName(model: Model<"azure-openai-responses">, options?:
 }
 
 export interface AzureOpenAIResponsesOptions extends StreamOptions {
-	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
 	azureApiVersion?: string;
 	azureResourceName?: string;
@@ -246,7 +246,8 @@ function buildParams(
 		model: deploymentName,
 		input: messages,
 		stream: true,
-		prompt_cache_key: options?.sessionId,
+		prompt_cache_key: options?.cacheRetention === "none" ? undefined : options?.sessionId,
+		store: false,
 	};
 
 	if (options?.maxTokens) {

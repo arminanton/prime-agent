@@ -254,6 +254,19 @@ describe("ensureInteractiveDaemonRunning", () => {
 		await Promise.all(cleanups.splice(0).map((fn) => fn()));
 	});
 
+	it("reuses the known compatible schema30 daemon without interrupting busy sessions", async () => {
+		const commands: string[] = [];
+		const daemon = await startFakeDaemon({
+			appVersion: VERSION,
+			schemaId: "protocol-7-schema-30-f908f493c9e1",
+			sessions: [{ id: "s", activeSessionId: "s", isStreaming: true }],
+			onCommand: (command) => commands.push(command.type),
+		});
+		cleanups.push(daemon.close);
+		await expect(ensureInteractiveDaemonRunning(daemon.socketPath)).resolves.toBeUndefined();
+		expect(commands).not.toContain("shutdown");
+	});
+
 	it("rejects a busy pre-session-action daemon before attach", async () => {
 		const commands: string[] = [];
 		const daemon = await startFakeDaemon({

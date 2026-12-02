@@ -7,7 +7,7 @@
 
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Model, Usage } from "@earendil-works/pi-ai";
-import { completeSimple } from "@earendil-works/pi-ai";
+import { completeSimple, isContextOverflow } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
 	createBranchSummaryMessage,
@@ -185,10 +185,21 @@ function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; in
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	model?: { provider: string; id: string },
+): ContextUsageEstimate {
 	const usageInfo = getLastAssistantUsageInfo(messages);
+	const usageMessage = usageInfo ? messages[usageInfo.index] : undefined;
+	// Usage describes the previous provider's wire representation, not retained
+	// history. A route switch can remove compression or change tokenization.
+	const sameModel =
+		!model ||
+		(usageMessage?.role === "assistant" &&
+			usageMessage.provider === model.provider &&
+			usageMessage.model === model.id);
 
-	if (!usageInfo) {
+	if (!usageInfo || !sameModel) {
 		let estimated = 0;
 		for (const message of messages) {
 			estimated += estimateTokens(message);
@@ -538,52 +549,26 @@ export async function generateSummary(
 	retry?: ProviderRetryPolicy,
 	sessionId?: string,
 	recentStateAnchor?: string,
+	summaryCall: SummaryCallRunner = (call) => call(headers),
 ): Promise<SummarySlice> {
-	const maxTokens = historySummaryCompletionBudget(reserveTokens);
-
-	// Serialize before the LLM call so it summarizes rather than continues this conversation.
 	const conversationText = serializeConversation(convertToLlm(currentMessages));
-	const promptText = buildHistorySummaryPrompt(
-		conversationText,
-		previousSummary,
-		recentStateAnchor,
-		customInstructions,
+	const buildPrompt = (text: string) => buildHistorySummaryPrompt(text, undefined, undefined, customInstructions);
+	return generateBoundedSummary(
+		buildHistorySummaryPrompt(conversationText, previousSummary, recentStateAnchor, customInstructions),
+		`${previousSummary ? `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n` : ""}${conversationText}\n\n${recentStateAnchorBlock(recentStateAnchor)}`,
+		buildPrompt,
+		model,
+		historySummaryCompletionBudget(reserveTokens),
+		apiKey,
+		headers,
+		signal,
+		thinkingLevel,
+		retry,
+		sessionId,
+		summaryCall,
 	);
-
-	const summarizationMessages = [
-		{
-			role: "user" as const,
-			content: [{ type: "text" as const, text: promptText }],
-			timestamp: Date.now(),
-		},
-	];
-
-	const completionOptions =
-		model.reasoning && thinkingLevel && thinkingLevel !== "off"
-			? { maxTokens, signal, apiKey, headers, sessionId, reasoning: thinkingLevel }
-			: { maxTokens, signal, apiKey, headers, sessionId };
-
-	const response = await completeWithProviderRetry(
-		() =>
-			completeSimple(
-				model,
-				{ systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, messages: summarizationMessages },
-				completionOptions,
-			),
-		{ policy: retry, signal },
-	);
-
-	if (response.stopReason === "error") {
-		throw new Error(`Summarization failed: ${response.errorMessage || "Unknown error"}`);
-	}
-
-	const textContent = response.content
-		.filter((c): c is { type: "text"; text: string } => c.type === "text")
-		.map((c) => c.text)
-		.join("\n");
-
-	return { summary: textContent, usage: response.usage };
 }
+
 export interface CompactionPreparation {
 	/** UUID of first entry to keep */
 	firstKeptEntryId: string;
@@ -827,58 +812,54 @@ export async function compact(
 	const slices: SummarySlice[] = [];
 
 	if (isSplitTurn && turnPrefixMessages.length > 0) {
-		// Split turns make two wire calls with different bodies; each needs its own identity.
 		const [historyResult, turnPrefixResult] = await Promise.all([
 			messagesToSummarize.length > 0
-				? summaryCall((callHeaders) =>
-						generateSummary(
-							messagesToSummarize,
-							model,
-							settings.reserveTokens,
-							apiKey,
-							callHeaders,
-							signal,
-							customInstructions,
-							previousSummary,
-							thinkingLevel,
-							retry,
-							sessionId,
-							recentStateAnchor,
-						),
+				? generateSummary(
+						messagesToSummarize,
+						model,
+						settings.reserveTokens,
+						apiKey,
+						headers,
+						signal,
+						customInstructions,
+						previousSummary,
+						thinkingLevel,
+						retry,
+						sessionId,
+						recentStateAnchor,
+						summaryCall,
 					)
 				: Promise.resolve<SummarySlice>({ summary: "No prior history." }),
-			summaryCall((callHeaders) =>
-				generateTurnPrefixSummary(
-					turnPrefixMessages,
-					model,
-					settings.reserveTokens,
-					apiKey,
-					callHeaders,
-					signal,
-					thinkingLevel,
-					retry,
-					sessionId,
-				),
+			generateTurnPrefixSummary(
+				turnPrefixMessages,
+				model,
+				settings.reserveTokens,
+				apiKey,
+				headers,
+				signal,
+				thinkingLevel,
+				retry,
+				sessionId,
+				summaryCall,
 			),
 		]);
 		slices.push(historyResult, turnPrefixResult);
 		summary = `${historyResult.summary}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.summary}`;
 	} else {
-		const result = await summaryCall((callHeaders) =>
-			generateSummary(
-				messagesToSummarize,
-				model,
-				settings.reserveTokens,
-				apiKey,
-				callHeaders,
-				signal,
-				customInstructions,
-				previousSummary,
-				thinkingLevel,
-				retry,
-				sessionId,
-				recentStateAnchor,
-			),
+		const result = await generateSummary(
+			messagesToSummarize,
+			model,
+			settings.reserveTokens,
+			apiKey,
+			headers,
+			signal,
+			customInstructions,
+			previousSummary,
+			thinkingLevel,
+			retry,
+			sessionId,
+			recentStateAnchor,
+			summaryCall,
 		);
 		slices.push(result);
 		summary = result.summary;
@@ -918,42 +899,114 @@ async function generateTurnPrefixSummary(
 	thinkingLevel?: ThinkingLevel,
 	retry?: ProviderRetryPolicy,
 	sessionId?: string,
+	summaryCall: SummaryCallRunner = (call) => call(headers),
 ): Promise<SummarySlice> {
-	const maxTokens = turnPrefixSummaryCompletionBudget(reserveTokens);
-	const llmMessages = convertToLlm(messages);
-	const conversationText = serializeConversation(llmMessages);
-	const promptText = buildTurnPrefixSummaryPrompt(conversationText);
-	const summarizationMessages = [
-		{
-			role: "user" as const,
-			content: [{ type: "text" as const, text: promptText }],
-			timestamp: Date.now(),
-		},
-	];
-
-	const response = await completeWithProviderRetry(
-		() =>
-			completeSimple(
-				model,
-				{ systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, messages: summarizationMessages },
-				model.reasoning && thinkingLevel && thinkingLevel !== "off"
-					? { maxTokens, signal, apiKey, headers, sessionId, reasoning: thinkingLevel }
-					: { maxTokens, signal, apiKey, headers, sessionId },
-			),
-		{ policy: retry, signal },
+	const conversationText = serializeConversation(convertToLlm(messages));
+	return generateBoundedSummary(
+		buildTurnPrefixSummaryPrompt(conversationText),
+		conversationText,
+		buildTurnPrefixSummaryPrompt,
+		model,
+		turnPrefixSummaryCompletionBudget(reserveTokens),
+		apiKey,
+		headers,
+		signal,
+		thinkingLevel,
+		retry,
+		sessionId,
+		summaryCall,
 	);
+}
 
-	if (response.stopReason === "error") {
-		throw new Error(`Turn prefix summarization failed: ${response.errorMessage || "Unknown error"}`);
-	}
-
-	return {
-		summary: response.content
+/** Bound every serialized request, including intermediate summary merges. */
+async function generateBoundedSummary(
+	initialPrompt: string,
+	text: string,
+	buildPrompt: (text: string) => string,
+	model: Model<string>,
+	requestedMaxTokens: number,
+	apiKey: string,
+	headers?: Record<string, string>,
+	signal?: AbortSignal,
+	thinkingLevel?: ThinkingLevel,
+	retry?: ProviderRetryPolicy,
+	sessionId?: string,
+	summaryCall: SummaryCallRunner = (call) => call(headers),
+): Promise<SummarySlice> {
+	const contextWindow = model.contextWindow > 0 ? model.contextWindow : Number.POSITIVE_INFINITY;
+	const maxTokens = Math.min(requestedMaxTokens, model.maxTokens ?? requestedMaxTokens, Math.floor(contextWindow / 4));
+	// Text is measured exactly, but chars/4 is only a token heuristic. Keep 20%
+	// input headroom plus framing space; this is not a tokenizer-level guarantee.
+	let promptChars =
+		4 * Math.floor(0.8 * (contextWindow - maxTokens - 256) - Math.ceil(SUMMARIZATION_SYSTEM_PROMPT.length / 4));
+	const usage = emptyUsage();
+	const overflow = new Error("Summary context overflow persists after bounded splitting");
+	const originalText = text;
+	const run = async (prompt: string): Promise<string> => {
+		if (signal?.aborted) throw new Error("Summarization aborted");
+		if (prompt.length > promptChars || maxTokens < 1) throw new Error("Summary prompt exceeds model context budget");
+		const response = await summaryCall((callHeaders) =>
+			completeWithProviderRetry(
+				async () => {
+					const response = await completeSimple(
+						model,
+						{
+							systemPrompt: SUMMARIZATION_SYSTEM_PROMPT,
+							messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
+						},
+						model.reasoning && thinkingLevel && thinkingLevel !== "off"
+							? { maxTokens, signal, apiKey, headers: callHeaders, sessionId, reasoning: thinkingLevel }
+							: { maxTokens, signal, apiKey, headers: callHeaders, sessionId },
+					);
+					// Overflow needs smaller input, not a delayed retry of the same body.
+					if (!signal?.aborted && response.stopReason === "error" && isContextOverflow(response, contextWindow)) {
+						promptChars = Math.floor(Math.min(promptChars, prompt.length) / 2);
+						throw overflow;
+					}
+					return response;
+				},
+				{ policy: retry, signal },
+			),
+		);
+		if (response.stopReason === "error" || response.stopReason === "aborted" || signal?.aborted) {
+			throw new Error(`Summarization failed: ${response.errorMessage || response.stopReason}`);
+		}
+		addAssistantUsage(usage, response.usage);
+		const result = response.content
 			.filter((c): c is { type: "text"; text: string } => c.type === "text")
 			.map((c) => c.text)
-			.join("\n"),
-		usage: response.usage,
+			.join("\n");
+		if (!result.trim()) throw new Error("Summarization returned no text");
+		return result;
 	};
+	for (let attempt = 0; attempt < 6; attempt++) {
+		text = originalText;
+		try {
+			if (attempt === 0 && initialPrompt.length <= promptChars) return { summary: await run(initialPrompt), usage };
+			const chunkChars = Math.floor(promptChars - buildPrompt("").length);
+			if (chunkChars < 2 || maxTokens < 1) throw new Error("Summary instructions exceed model context budget");
+			// Split only serialized text, never message objects or tool-call JSON structures.
+			// Each reduction must shrink, so an uncooperative provider cannot loop forever.
+			for (let level = 0; level < 32; level++) {
+				const summaries: string[] = [];
+				for (let offset = 0; offset < text.length; ) {
+					let end = Math.min(offset + chunkChars, text.length);
+					const last = text.charCodeAt(end - 1);
+					if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+					summaries.push(await run(buildPrompt(text.slice(offset, end))));
+					offset = end;
+				}
+				const merged = summaries.join("\n\n");
+				if (buildPrompt(merged).length <= promptChars) return { summary: await run(buildPrompt(merged)), usage };
+				if (merged.length >= text.length) throw new Error("Summary reduction did not shrink oversized history");
+				text = merged;
+			}
+			throw new Error("Summary reduction exceeded maximum depth");
+		} catch (error) {
+			if (error !== overflow) throw error;
+		}
+	}
+	throw overflow;
 }
 
 /**

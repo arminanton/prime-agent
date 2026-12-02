@@ -1,0 +1,1 @@
+- Fixed context accounting after model switches and split oversized compaction summaries into bounded requests.

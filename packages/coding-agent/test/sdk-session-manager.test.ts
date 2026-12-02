@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtensionRuntime } from "../src/core/extensions/loader.js";
 import type { ResourceLoader } from "../src/core/resource-loader.js";
 import { createAgentSession } from "../src/core/sdk.js";
@@ -24,6 +24,8 @@ describe("createAgentSession session manager defaults", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -108,6 +110,59 @@ describe("createAgentSession session manager defaults", () => {
 			getAppendSystemPrompt: () => [],
 			extendResources: () => {},
 			reload: async () => {},
+		});
+
+		it("hydrates native Codex capabilities before clamping explicit startup effort", async () => {
+			vi.stubEnv("PI_OFFLINE", "1");
+			const claim = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }),
+			).toString("base64url");
+			writeFileSync(
+				join(agentDir, "auth.json"),
+				JSON.stringify({
+					"openai-codex": {
+						type: "oauth",
+						access: `header.${claim}.signature`,
+						refresh: "fixture",
+						expires: 4102444800000,
+					},
+				}),
+			);
+			vi.stubGlobal(
+				"fetch",
+				async () =>
+					new Response(
+						JSON.stringify({
+							models: [
+								{
+									slug: "gpt-6.1-sol",
+									context_window: 272000,
+									max_context_window: 872000,
+									supported_reasoning_levels: [{ effort: "xhigh" }, { effort: "ultra" }],
+								},
+							],
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					),
+			);
+			const old = getCodingAgentFixtureModel("openai-codex", "gpt-5.4")!;
+			const { session } = await createAgentSession({
+				cwd,
+				agentDir,
+				model: { ...old, id: "gpt-6.1-sol", contextWindow: 272000, thinkingLevelMap: { xhigh: "xhigh" } },
+				thinkingLevel: "ultra",
+				serviceTier: "fast",
+				noTools: "all",
+				resourceLoader: stubLoader([]),
+				sessionManager: SessionManager.inMemory(cwd),
+			});
+			try {
+				expect(session.model?.contextWindow).toBe(872000);
+				expect(session.thinkingLevel).toBe("ultra");
+				expect(session.serviceTier).toBe("fast");
+			} finally {
+				session.dispose();
+			}
 		});
 
 		it("discovers skills from agentDir by default", async () => {

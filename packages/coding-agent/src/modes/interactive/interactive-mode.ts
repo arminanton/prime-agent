@@ -691,15 +691,17 @@ const THINKING_LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning",
 	xhigh: "Very deep reasoning",
 	max: "Maximum reasoning",
+	ultra: "Native ultra reasoning (where advertised)",
 };
 
-const SERVICE_TIER_CHOICES = ["default", "flex", "priority", "auto"] as const satisfies ServiceTier[];
+const SERVICE_TIER_CHOICES = ["default", "flex", "fast", "priority", "auto"] as const satisfies ServiceTier[];
 type ServiceTierChoice = (typeof SERVICE_TIER_CHOICES)[number];
 
 const SERVICE_TIER_DESCRIPTIONS: Record<ServiceTierChoice, string> = {
 	default: "Standard processing",
 	flex: "Cheaper, slower, may hit capacity limits",
-	priority: "Faster, more expensive (fast mode)",
+	fast: "Native fast processing",
+	priority: "Legacy fast processing (service_tier=priority)",
 	auto: "Provider picks the tier",
 };
 
@@ -5250,11 +5252,7 @@ export class InteractiveMode {
 				}
 				if (commandName === "fast") {
 					this.editor.setText("");
-					if (commandArgs) {
-						this.showError("Usage: /fast");
-					} else {
-						this.handleFastCommand();
-					}
+					this.handleFastCommand(commandArgs);
 					return;
 				}
 				if (commandName === "tier") {
@@ -8802,7 +8800,12 @@ export class InteractiveMode {
 		return model !== undefined && supportsFastMode(model);
 	}
 
-	private handleFastCommand(): void {
+	private handleFastCommand(argument = ""): void {
+		const requested = argument.trim().toLowerCase();
+		if (requested && requested !== "on" && requested !== "off") {
+			this.showError("Usage: /fast [on|off]");
+			return;
+		}
 		const unavailableMessage = "Current model does not support fast mode (priority tier)";
 		if (!this.currentModelSupportsFastMode()) {
 			this.showStatus(unavailableMessage);
@@ -8814,9 +8817,15 @@ export class InteractiveMode {
 					this.showStatus(unavailableMessage);
 					return undefined;
 				}
-				return this.connectionState?.serviceTier === "priority" ? "default" : "priority";
+				if (requested === "off") return "default";
+				if (requested === "on") return supportsServiceTier(this.getCurrentModel()!, "fast") ? "fast" : "priority";
+				return this.connectionState?.serviceTier === "priority" || this.connectionState?.serviceTier === "fast"
+					? "default"
+					: supportsServiceTier(this.getCurrentModel()!, "fast")
+						? "fast"
+						: "priority";
 			},
-			(serviceTier) => `Fast mode: ${serviceTier === "priority" ? "on" : "off"}`,
+			(serviceTier) => `Fast mode: ${serviceTier === "priority" || serviceTier === "fast" ? "on" : "off"}`,
 		);
 	}
 

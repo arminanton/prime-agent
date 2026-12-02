@@ -33,7 +33,9 @@ import { writeFileAtomicSync } from "../utils/atomic-file.js";
 import type { AuthSourceToken, AuthStatus, AuthStorage } from "./auth-storage.js";
 import { getBundledModels } from "./bundled-model-catalog.js";
 import { refreshDefaultModelCatalog } from "./default-model-catalog.js";
+import { normalizeCopilotModelApi } from "./github-copilot-model.js";
 import { CATALOG_REFRESH_INTERVAL_MS, CatalogCache, isCatalogOffline } from "./model-catalog-cache.js";
+import { decodeCodexCatalog } from "./openai-codex-model-catalog.js";
 import { PRIME_INFERENCE_PROVIDER_ID } from "./prime-inference-auth.js";
 import {
 	buildPrimeInferenceModels,
@@ -107,6 +109,7 @@ const ThinkingLevelMapSchema = Type.Object({
 	high: Type.Optional(ThinkingLevelMapValueSchema),
 	xhigh: Type.Optional(ThinkingLevelMapValueSchema),
 	max: Type.Optional(ThinkingLevelMapValueSchema),
+	ultra: Type.Optional(ThinkingLevelMapValueSchema),
 });
 
 const OpenAICompletionsCompatSchema = Type.Object({
@@ -379,20 +382,12 @@ function readOpenAICodexAccountId(token: string): string | undefined {
  * than an error. Prime Agent's own package version is far below the Codex CLI's version line, so it must
  * report a supported Codex client version here instead.
  *
- * Shipping a new Codex model takes two edits, and both are required:
- * 1. Add the model to `codexModels` in `packages/ai/scripts/generate-models.ts` and regenerate. That list is
- *    explicit, not fetched, so an unlisted model does not exist for Prime Agent at all.
- * 2. Raise this constant to a Codex CLI release whose catalog includes that model. `getExecutableModels()`
- *    below intersects the registry with the discovered catalog, so a listed model the catalog omits is
- *    dropped.
- *
- * Skipping step 2 fails silently and asymmetrically: `rlm` subagent delegation and `find_models()` resolve
- * through `getExecutableModels()` and lose the model, while `/model` reads the unfiltered `getAvailable()`
- * and keeps offering it.
+ * Runtime discovery imports entitled models and native capability metadata into the registry.
+ * Static models remain a fallback when discovery is unavailable.
  *
  * Catalog behaviour measured 2026-08-13; see #702.
  */
-const OPENAI_CODEX_CLIENT_VERSION = "0.153.4";
+const OPENAI_CODEX_CLIENT_VERSION = "0.160.0";
 
 function openAICodexModelsUrl(baseUrl: string): string {
 	const normalized = baseUrl.replace(/\/+$/, "");
@@ -461,7 +456,9 @@ export class ModelRegistry {
 	private authorizedPrivatePrimeInferenceModels: Model<"openai-completions">[] = [];
 	private authorizedPrivatePrimeInferenceTeamId: string | undefined;
 	private explicitPrivatePrimeInferenceModelIds = new Set<string>();
-	private openAICodexModelsCache: { authFingerprint: string; modelIds: Set<string>; refreshedAt: number } | undefined;
+	private openAICodexModelsCache:
+		| { authFingerprint: string; modelIds: Set<string>; models: Model<Api>[]; refreshedAt: number }
+		| undefined;
 	private backgroundPrivatePrimeAuthorization: { fingerprint: string; promise: Promise<void> } | undefined;
 	private livePrimeInferenceModels: Model<"openai-completions">[] | undefined;
 	private pendingPrimeInferenceCatalogRefresh: Promise<void> | undefined;
@@ -616,6 +613,16 @@ export class ModelRegistry {
 			}
 		}
 
+		const cached = this.openAICodexModelsCache;
+		if (cached && Date.now() - cached.refreshedAt < 300_000) {
+			const nativeModels = cached.models.map((model) => {
+				const provider = overrides.get(model.provider);
+				const configured = provider?.baseUrl ? { ...model, baseUrl: provider.baseUrl } : model;
+				const override = modelOverrides.get(model.provider)?.get(model.id);
+				return override ? applyModelOverride(configured, override) : configured;
+			});
+			combined = this.mergeCustomModels(this.mergeCustomModels(combined, nativeModels), customModels);
+		}
 		this.models = combined;
 	}
 
@@ -630,7 +637,9 @@ export class ModelRegistry {
 		return mergePrimeInferenceModels(bundledModels, livePrimeInferenceModels).map((model) => {
 			const providerOverride = overrides.get(model.provider);
 			const perModelOverrides = modelOverrides.get(model.provider);
-			let configuredModel = model;
+			// Normalize catalog data before explicit user overrides and custom models.
+			// Unknown families retain their catalog API metadata.
+			let configuredModel = normalizeCopilotModelApi(model);
 
 			if (providerOverride) {
 				configuredModel = {
@@ -912,7 +921,7 @@ export class ModelRegistry {
 			);
 			this.pendingProviderCatalogRefresh = this.refreshProviderCatalog(false).catch(() => undefined);
 			void this.pendingProviderCatalogRefresh;
-			return this.getAvailable();
+			return this.refreshOpenAICodexCatalog();
 		});
 	}
 
@@ -1239,6 +1248,10 @@ export class ModelRegistry {
 		// refresh as the picker, even when no picker has opened in this session.
 		await this.refreshAvailableModels();
 		await this.waitForPendingModelRefreshes(5_000);
+		return this.refreshOpenAICodexCatalog();
+	}
+
+	private async refreshOpenAICodexCatalog(): Promise<Model<Api>[]> {
 		const availableModels = this.getAvailable();
 		const codexModels = availableModels.filter((model) => model.provider === "openai-codex");
 		if (codexModels.length === 0) {
@@ -1274,9 +1287,12 @@ export class ModelRegistry {
 			if (!response.ok) {
 				throw new Error(`OpenAI Codex model discovery failed with HTTP ${response.status}`);
 			}
-			const modelIds = readOpenAICodexModelIds(await response.json());
-			this.openAICodexModelsCache = { authFingerprint, modelIds, refreshedAt: Date.now() };
-			return availableModels.filter((model) => model.provider !== "openai-codex" || modelIds.has(model.id));
+			const payload = await response.json();
+			const modelIds = readOpenAICodexModelIds(payload);
+			const models = decodeCodexCatalog(payload, this.models, codexModels[0]!.baseUrl);
+			this.openAICodexModelsCache = { authFingerprint, modelIds, models, refreshedAt: Date.now() };
+			this.reloadModelsAfterCatalogChange();
+			return this.getAvailable().filter((model) => model.provider !== "openai-codex" || modelIds.has(model.id));
 		} catch {
 			if (cached?.authFingerprint === authFingerprint && Date.now() - cached.refreshedAt < 300_000) {
 				return availableModels.filter(

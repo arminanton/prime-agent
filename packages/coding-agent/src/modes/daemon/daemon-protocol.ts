@@ -1,17 +1,10 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent, ServiceTier, TextContent, Transport } from "@earendil-works/pi-ai";
-import type {
-	AgentSessionMessageDeliveryMode,
-	AgentSessionMessageReceipt,
-	AgentSessionMessageSafetyStatus,
-} from "../../core/agent-messages.js";
+import type { AgentSessionMessageDeliveryMode } from "../../core/agent-messages.js";
 import type { SessionActionRecoverySnapshot } from "../../core/agent-session.js";
 import type { AgentSessionRuntimeConfig } from "../../core/agent-session-config.js";
 import type { AgentSessionRuntimeMetadata } from "../../core/agent-session-runtime.js";
-import type { AgentAutonomousStatus } from "../../core/autonomous.js";
-import type { BashResult } from "../../core/bash-executor.js";
 import type {
-	AgentCronJob,
 	AgentHeartbeatDeliveryMode,
 	AgentHeartbeatManagementAction,
 	AgentHeartbeatUpdateAction,
@@ -25,16 +18,13 @@ import type { DeleteSessionFileResult } from "../../core/session-file-actions.js
 import type { SessionUsageSummary } from "../../core/usage.js";
 import type {
 	AgentConnectionAgentStatus,
-	AgentConnectionHeartbeat,
 	AgentConnectionQueueMode,
-	AgentConnectionResourceSnapshot,
 	AgentConnectionRlmChildAgentSnapshot,
 	AgentConnectionSavedSessionScope,
 	AgentConnectionSavedSessionState,
 	AgentConnectionScopedModel,
 	AgentConnectionSessionContext,
 	AgentConnectionSessionEvent,
-	AgentConnectionSessionHeader,
 	AgentConnectionSessionTreeNode,
 	AgentConnectionSideQuestionEvent,
 	AgentConnectionSideQuestionTurn,
@@ -77,8 +67,9 @@ export const DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION = 7;
 // Revision 28 publishes the last recorded model on saved-session rows.
 // Revision 29 adds the capability-gated abort_and_send_queued command.
 // Revision 30 adds structured update_restarting failure info for opens fenced by an update restart.
-export const DAEMON_SCHEMA_REVISION = 30;
-export const DAEMON_SCHEMA_ID = "protocol-7-schema-30-f908f493c9e1";
+// Revision 31 capability-gates native Codex ultra effort and fast tier.
+export const DAEMON_SCHEMA_REVISION = 31;
+export const DAEMON_SCHEMA_ID = "protocol-7-schema-31-native-codex-controls";
 
 export type DaemonProtocolName = typeof DAEMON_PROTOCOL_NAME;
 export type DaemonProtocolVersion = number;
@@ -99,10 +90,6 @@ export type DaemonClientCapability =
 	| "client_owned_sessions"
 	// Client declaration, not a command gate: attach with it opts into heartbeats_changed pushes.
 	| "heartbeat_catalog";
-export type DaemonPromptAdmissionCancellationStatus = "cancelled" | "owned" | "unknown";
-export interface DaemonPromptAdmissionCancellationResult {
-	status: DaemonPromptAdmissionCancellationStatus;
-}
 export type DaemonServerCapability =
 	| DaemonClientCapability
 	| "delete_rlm_subagent"
@@ -128,7 +115,8 @@ export type DaemonServerCapability =
 	| "owned_prompt_cancellation"
 	| "acp_mcp_servers"
 	| "direct_peer_transport"
-	| "abort_and_send_queued";
+	| "abort_and_send_queued"
+	| "native_codex_controls";
 
 export type DaemonReplayStatus = "complete" | "partial" | "unavailable";
 
@@ -174,6 +162,7 @@ export const DAEMON_DEFAULT_SERVER_CAPABILITIES: readonly DaemonServerCapability
 	"session_input_pause",
 	"acp_mcp_servers",
 	"abort_and_send_queued",
+	"native_codex_controls",
 ];
 
 /** Single-use short-lived credential for one direct TUI connection to one worker process incarnation. */
@@ -289,8 +278,6 @@ export interface DaemonCommandEnvelope<TCommand extends DaemonCommand = DaemonCo
 	clientId?: DaemonClientId;
 	command: TCommand;
 }
-
-export type DaemonCommandWire = DaemonCommand | DaemonCommandEnvelope;
 
 export interface DaemonEventEnvelope<TEvent extends DaemonOutbound = DaemonOutbound> {
 	type: "event";
@@ -863,6 +850,24 @@ export const DAEMON_COMMAND_COMPATIBILITY = {
 	shutdown: LEGACY_DAEMON_COMMAND,
 } as const satisfies Record<DaemonCommandName, DaemonCommandCompatibility>;
 
+/** Commands only the supervisor serves; a worker rejects them as unknown. */
+const SUPERVISOR_ONLY_DAEMON_COMMANDS: ReadonlySet<string> = new Set([
+	"complete_owned_session",
+	"get_direct_worker_transport",
+	"list_agent_peers",
+	"promote_owned_session",
+	"reattach",
+	"roster_subscribe",
+	"roster_unsubscribe",
+] satisfies DaemonCommandName[]);
+
+/** Commands the supervisor admits: every command in the compatibility table. */
+export const DAEMON_COMMAND_TYPES: ReadonlySet<string> = new Set(Object.keys(DAEMON_COMMAND_COMPATIBILITY));
+
+export const WORKER_DAEMON_COMMAND_TYPES: ReadonlySet<string> = new Set(
+	[...DAEMON_COMMAND_TYPES].filter((type) => !SUPERVISOR_ONLY_DAEMON_COMMANDS.has(type)),
+);
+
 /**
  * Which endpoint serves each command when a client holds both a supervisor
  * (control-plane) and a direct worker (session-plane) connection. Session is
@@ -988,6 +993,14 @@ export function isSessionPlaneDaemonCommand(type: string): boolean {
 
 export function getDaemonCommandCompatibilities(command: DaemonCommand): readonly DaemonCommandCompatibility[] {
 	const requirements: DaemonCommandCompatibility[] = [];
+	if (
+		(command.type === "set_thinking_level" && command.level === "ultra") ||
+		(command.type === "set_service_tier" && command.serviceTier === "fast") ||
+		(command.type === "create" && command.config?.thinking === "ultra") ||
+		((command.type === "attach" || command.type === "reattach") && command.recoveryConfig?.thinking === "ultra")
+	) {
+		requirements.push({ minProtocol: 7, minSchemaRevision: 31, capability: "native_codex_controls" });
+	}
 	if ((command.type === "attach" || command.type === "reattach") && command.recoveryConfig !== undefined) {
 		requirements.push(OWNED_SESSION_RECOVERY_CONTEXT);
 	}
@@ -1096,16 +1109,6 @@ export interface DaemonSavedSessionInfo {
 }
 
 export type DaemonDeleteSavedSessionResult = DeleteSessionFileResult;
-export type DaemonAutonomousStatus = AgentAutonomousStatus;
-export type DaemonBashResult = BashResult;
-export type DaemonSessionHeader = AgentConnectionSessionHeader;
-
-export type DaemonResourceSnapshot = AgentConnectionResourceSnapshot;
-
-export type DaemonCronJob = AgentCronJob;
-export type DaemonHeartbeat = AgentConnectionHeartbeat;
-export type DaemonAgentSessionMessageReceipt = AgentSessionMessageReceipt;
-export type DaemonAgentSessionMessageSafetyStatus = AgentSessionMessageSafetyStatus;
 
 export type DaemonOutbound =
 	| DaemonResponse
@@ -1211,7 +1214,8 @@ export type DaemonOutbound =
 			meta?: DaemonEventMeta;
 	  };
 
-export const DAEMON_OUTBOUND_COMPATIBILITY = {
+// Compile-time only: forces every DaemonOutbound type to declare its compatibility.
+const _DAEMON_OUTBOUND_COMPATIBILITY = {
 	response: LEGACY_DAEMON_COMMAND,
 	session_list_progress: LEGACY_DAEMON_COMMAND,
 	session_list_item: LEGACY_DAEMON_COMMAND,
@@ -1361,22 +1365,6 @@ export const UPDATE_RESTART_DRAIN_COMMANDS: ReadonlySet<DaemonCommand["type"]> =
 	"abort_compaction",
 	"abort_retry",
 ]);
-
-export function createDaemonEventEnvelope<TEvent extends DaemonOutbound>(
-	event: TEvent,
-	meta: DaemonEventMeta,
-): DaemonEventEnvelope<TEvent> {
-	return {
-		type: "event",
-		id: meta.id,
-		protocol: meta.protocol,
-		...(meta.activeSessionId ? { activeSessionId: meta.activeSessionId } : {}),
-		...(meta.sequence !== undefined ? { sequence: meta.sequence } : {}),
-		...(meta.cursor ? { cursor: meta.cursor } : {}),
-		emittedAt: meta.emittedAt,
-		event,
-	};
-}
 
 export function createDaemonEventMeta(
 	activeSessionId: string,

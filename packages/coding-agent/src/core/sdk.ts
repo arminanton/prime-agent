@@ -184,7 +184,15 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
 	const hasServiceTierEntry = sessionManager.getBranch().some((entry) => entry.type === "service_tier_change");
 
+	const requestedProvider =
+		options.model?.provider ?? existingSession.model?.provider ?? settingsManager.getDefaultProvider();
+	if (requestedProvider === "openai-codex") {
+		await modelRegistry.refreshAvailableModels();
+	}
 	let model = options.model;
+	if (model?.provider === "openai-codex") {
+		model = modelRegistry.find(model.provider, model.id) ?? model;
+	}
 	let modelFallbackMessage: string | undefined;
 
 	if (!model && hasExistingSession && existingSession.model) {

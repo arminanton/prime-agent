@@ -51,7 +51,7 @@ export type KnownProvider =
 	| "xiaomi-token-plan-sgp";
 export type Provider = KnownProvider | string;
 
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type ModelThinkingLevel = "off" | ThinkingLevel;
 export type ThinkingLevelMap = Partial<Record<ModelThinkingLevel, string | null>>;
 
@@ -68,7 +68,7 @@ export type CacheRetention = "none" | "short" | "long";
 
 export type Transport = "sse" | "websocket" | "websocket-cached" | "auto";
 
-export type ServiceTier = "auto" | "default" | "flex" | "scale" | "priority" | null;
+export type ServiceTier = "auto" | "default" | "flex" | "scale" | "priority" | "fast" | null;
 
 export interface ProviderResponse {
 	status: number;
@@ -312,6 +312,8 @@ export interface OpenAICompletionsCompat {
 	sendSessionAffinityHeaders?: boolean;
 	/** Whether the provider supports long prompt cache retention (`prompt_cache_retention: "24h"` or Anthropic-style `cache_control.ttl: "1h"`, depending on format). Default: true. */
 	supportsLongCacheRetention?: boolean;
+	/** Use a JSON completion and replay it as events. Defaults to true for Copilot Gemini, false otherwise. */
+	nonStreaming?: boolean;
 }
 
 /** Compatibility settings for OpenAI Responses APIs. */
@@ -436,6 +438,8 @@ export interface Model<TApi extends Api> {
 	 * Missing keys use provider defaults. null marks a level as unsupported.
 	 */
 	thinkingLevelMap?: ThinkingLevelMap;
+	/** Actual native wire tier IDs; speed labels are not entitlement evidence. */
+	nativeServiceTiers?: readonly string[];
 	input: ("text" | "image")[];
 	cost: {
 		input: number; // $/million tokens

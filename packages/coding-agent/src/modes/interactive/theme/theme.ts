@@ -625,7 +625,7 @@ export class Theme {
 	}
 
 	getThinkingBorderColor(
-		level: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max",
+		level: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra",
 	): (str: string) => string {
 		// Map thinking levels to dedicated theme colors
 		switch (level) {
@@ -642,6 +642,7 @@ export class Theme {
 			case "xhigh":
 				return (str: string) => this.fg("thinkingXhigh", str);
 			case "max":
+			case "ultra":
 				// Reuse the xhigh color: a dedicated max color would touch every theme preset.
 				return (str: string) => this.fg("thinkingXhigh", str);
 			default:
@@ -1181,14 +1182,6 @@ export function getResolvedThemeColors(themeName?: string): Record<string, strin
 		}
 	}
 	return cssColors;
-}
-
-/**
- * Check if a theme is a "light" theme (for CSS that needs light/dark variants).
- */
-export function isLightTheme(themeName?: string): boolean {
-	// Currently just check the name - could be extended to analyze colors
-	return themeName === "light";
 }
 
 /**

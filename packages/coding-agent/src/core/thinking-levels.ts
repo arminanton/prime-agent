@@ -1,7 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Api, clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
 
-export const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 export function getAuxiliaryThinkingLevel(model: Model<Api>, thinkingLevel: ThinkingLevel = "low"): ThinkingLevel {
 	// Keep auxiliary calls inexpensive without disabling an enabled session's reasoning.

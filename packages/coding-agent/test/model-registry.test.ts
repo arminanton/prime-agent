@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model, OpenAICompletionsCompat } from "@earendil-works/pi-ai";
-import { getApiProvider, getModels } from "@earendil-works/pi-ai";
+import { createModelCatalog, getApiProvider, getModels } from "@earendil-works/pi-ai";
 import { getOAuthProvider, registerOAuthProvider } from "@earendil-works/pi-ai/oauth";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.js";
@@ -72,6 +72,59 @@ describe("ModelRegistry", () => {
 	function writeRawModelsJson(providers: Record<string, unknown>) {
 		writeFileSync(modelsJsonPath, JSON.stringify({ providers }));
 	}
+
+	test("Copilot catalog routing survives refresh while retaining API exceptions", async () => {
+		const cases: [string, Api, Api][] = [
+			["claude-sonnet-4.6", "openai-completions", "anthropic-messages"],
+			["gemini-3.5-flash", "openai-responses", "openai-completions"],
+			["kimi-k2.5", "openai-responses", "openai-completions"],
+			["grok-4.5", "openai-completions", "openai-responses"],
+			["grok-4.6-fast", "openai-completions", "openai-responses"],
+			["grok-3", "openai-completions", "openai-completions"],
+			["grok-code-fast-1", "openai-completions", "openai-completions"],
+			["mai-ds-r1", "openai-completions", "openai-completions"],
+			["mai-code-1", "openai-completions", "openai-responses"],
+			["gpt-5-mini", "openai-completions", "openai-responses"],
+			["gpt-6-codex", "openai-completions", "openai-responses"],
+			["gpt-4.1", "openai-responses", "openai-completions"],
+			["gpt-4o", "openai-responses", "openai-completions"],
+			["gpt-4o-mini", "openai-responses", "openai-completions"],
+			["gpt-3.5-turbo", "openai-responses", "openai-completions"],
+		];
+		const templates = getBundledModels().filter((m) => m.provider === "github-copilot");
+		const models = cases.map(([id, api]) => ({
+			...templates.find((m) => m.api === api)!,
+			id,
+			api,
+			compat: undefined,
+		}));
+		const other = getBundledModels().find((m) => m.provider === "xai")!;
+		vi.stubEnv("PI_OFFLINE", "0");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify(createModelCatalog([...models, other])))),
+		);
+		writeRawModelsJson({
+			"github-copilot": {
+				models: [
+					{ id: "gpt-5-exception", api: "openai-completions" },
+					{ id: "gpt-4-exception", api: "openai-responses" },
+				],
+			},
+		});
+		const registry = ModelRegistry.create(authStorage, modelsJsonPath);
+		await registry.refreshModelCatalog();
+		await registry.waitForPendingModelRefreshes(1000);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			for (const [id, , api] of cases) expect(registry.find("github-copilot", id)?.api).toBe(api);
+			expect(registry.find("github-copilot", "gpt-5-exception")?.api).toBe("openai-completions");
+			expect(registry.find("github-copilot", "gpt-4-exception")?.api).toBe("openai-responses");
+			expect(registry.find(other.provider, other.id)).toEqual(other);
+			registry.refresh();
+		}
+		const restored = ModelRegistry.create(authStorage, modelsJsonPath);
+		for (const [id, , api] of cases) expect(restored.find("github-copilot", id)?.api).toBe(api);
+	});
 
 	describe("baseUrl override (no custom models)", () => {
 		test("overriding baseUrl keeps every built-in model and rewrites only that provider", () => {
@@ -1274,10 +1327,23 @@ describe("issue #702 codex model discovery client version", () => {
 		const requestedUrls: string[] = [];
 		globalThis.fetch = (async (input: Parameters<typeof globalThis.fetch>[0]) => {
 			requestedUrls.push(input instanceof Request ? input.url : input.toString());
-			return new Response(JSON.stringify({ models: codexModels.map((model) => ({ slug: model.id })) }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			});
+			return new Response(
+				JSON.stringify({
+					models: [
+						...codexModels.filter((model) => model.id !== "gpt-6.1-sol").map((model) => ({ slug: model.id })),
+						{
+							slug: "gpt-6.1-sol",
+							context_window: 272000,
+							max_context_window: 872000,
+							supported_reasoning_levels: [{ effort: "medium" }, { effort: "max" }, { effort: "ultra" }],
+						},
+					],
+				}),
+				{
+					status: 200,
+					headers: { "content-type": "application/json" },
+				},
+			);
 		}) as typeof globalThis.fetch;
 
 		const executable = await registry.getExecutableModels();
@@ -1292,5 +1358,20 @@ describe("issue #702 codex model discovery client version", () => {
 		// 0.153.x is the floor at which ChatGPT discovery lists GPT-6 Astra (discussion #2062).
 		expect((major ?? 0) > 0 || (minor ?? 0) >= 153).toBe(true);
 		expect(executable.some((model) => model.provider === "openai-codex")).toBe(true);
+		const sol = executable.find((model) => model.id === "gpt-6.1-sol");
+		expect(sol?.contextWindow).toBe(872000);
+		expect(sol?.maxTokens).toBe(128000);
+		expect(sol?.thinkingLevelMap?.ultra).toBe("ultra");
+		writeFileSync(
+			join(codexTempDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					"openai-codex": { modelOverrides: { "gpt-6.1-sol": { contextWindow: 900000, maxTokens: 144000 } } },
+				},
+			}),
+		);
+		await registry.refreshAvailableModels();
+		expect(registry.find("openai-codex", "gpt-6.1-sol")?.contextWindow).toBe(900000);
+		expect(registry.find("openai-codex", "gpt-6.1-sol")?.maxTokens).toBe(144000);
 	});
 });

@@ -1,0 +1,2 @@
+- Fixed GitHub Copilot named-model API routing after bundled and remote catalog loading while retaining explicit model overrides.
+- Fixed synthesized GitHub Copilot model fallbacks to select the family transport without inheriting GPT-5 reasoning settings for older GPT models.

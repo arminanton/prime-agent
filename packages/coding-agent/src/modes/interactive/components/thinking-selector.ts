@@ -16,6 +16,7 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning",
 	xhigh: "Very deep reasoning",
 	max: "Maximum reasoning",
+	ultra: "Native ultra reasoning (where advertised)",
 };
 
 export class ThinkingSelectorComponent extends Container {

@@ -7,6 +7,7 @@ import { clampServiceTier, supportsFastMode } from "../src/models.js";
 import {
 	getOpenAICodexWebSocketDebugStats,
 	resetOpenAICodexWebSocketDebugStats,
+	resolveCodexWireServiceTier,
 	streamOpenAICodexResponses,
 	streamSimpleOpenAICodexResponses,
 } from "../src/providers/openai-codex-responses.js";
@@ -363,61 +364,64 @@ describe("openai-codex streaming", () => {
 		await streamResult.result();
 	});
 
-	it("preserves gpt-5.5 xhigh reasoning effort from simple options", async () => {
-		const tempDir = mkdtempSync(join(tmpdir(), "pi-codex-stream-"));
-		process.env.PI_CODING_AGENT_DIR = tempDir;
-		const token = mockToken();
-		const sse = buildSSEPayload({ status: "completed" });
-		const encoder = new TextEncoder();
-		const stream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				controller.enqueue(encoder.encode(sse));
-				controller.close();
-			},
-		});
-		let requestedReasoning: unknown;
+	it.each(["xhigh", "max", "ultra"] as const)(
+		"preserves native %s reasoning effort from simple options",
+		async (effort) => {
+			const tempDir = mkdtempSync(join(tmpdir(), "pi-codex-stream-"));
+			process.env.PI_CODING_AGENT_DIR = tempDir;
+			const token = mockToken();
+			const sse = buildSSEPayload({ status: "completed" });
+			const encoder = new TextEncoder();
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(encoder.encode(sse));
+					controller.close();
+				},
+			});
+			let requestedReasoning: unknown;
 
-		global.fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
-			const url = typeof input === "string" ? input : input.toString();
-			if (url === "https://api.github.com/repos/openai/codex/releases/latest") {
-				return new Response(JSON.stringify({ tag_name: "rust-v0.0.0" }), { status: 200 });
-			}
-			if (url.startsWith("https://raw.githubusercontent.com/openai/codex/")) {
-				return new Response("PROMPT", { status: 200, headers: { etag: '"etag"' } });
-			}
-			if (url === "https://chatgpt.com/backend-api/codex/responses") {
-				const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
-				requestedReasoning = body?.reasoning;
-				return new Response(stream, {
-					status: 200,
-					headers: { "content-type": "text/event-stream" },
-				});
-			}
-			return new Response("not found", { status: 404 });
-		}) as typeof fetch;
+			global.fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+				const url = typeof input === "string" ? input : input.toString();
+				if (url === "https://api.github.com/repos/openai/codex/releases/latest") {
+					return new Response(JSON.stringify({ tag_name: "rust-v0.0.0" }), { status: 200 });
+				}
+				if (url.startsWith("https://raw.githubusercontent.com/openai/codex/")) {
+					return new Response("PROMPT", { status: 200, headers: { etag: '"etag"' } });
+				}
+				if (url === "https://chatgpt.com/backend-api/codex/responses") {
+					const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+					requestedReasoning = body?.reasoning;
+					return new Response(stream, {
+						status: 200,
+						headers: { "content-type": "text/event-stream" },
+					});
+				}
+				return new Response("not found", { status: 404 });
+			}) as typeof fetch;
 
-		const model: Model<"openai-codex-responses"> = {
-			id: "gpt-5.5",
-			name: "GPT-5.5",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: "https://chatgpt.com/backend-api",
-			reasoning: true,
-			thinkingLevelMap: { xhigh: "xhigh" },
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 400000,
-			maxTokens: 128000,
-		};
-		const context: Context = {
-			systemPrompt: "You are a helpful assistant.",
-			messages: [{ role: "user", content: "Say hello", timestamp: Date.now() }],
-		};
+			const model: Model<"openai-codex-responses"> = {
+				id: "gpt-5.5",
+				name: "GPT-5.5",
+				api: "openai-codex-responses",
+				provider: "openai-codex",
+				baseUrl: "https://chatgpt.com/backend-api",
+				reasoning: true,
+				thinkingLevelMap: { xhigh: "xhigh", max: "max", ultra: "ultra" },
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 400000,
+				maxTokens: 128000,
+			};
+			const context: Context = {
+				systemPrompt: "You are a helpful assistant.",
+				messages: [{ role: "user", content: "Say hello", timestamp: Date.now() }],
+			};
 
-		await streamSimpleOpenAICodexResponses(model, context, { apiKey: token, reasoning: "xhigh" }).result();
+			await streamSimpleOpenAICodexResponses(model, context, { apiKey: token, reasoning: effort }).result();
 
-		expect(requestedReasoning).toEqual({ effort: "xhigh", summary: "auto" });
-	});
+			expect(requestedReasoning).toEqual({ effort, summary: "auto" });
+		},
+	);
 
 	it.each(["gpt-5.3-codex", "gpt-5.4", "gpt-5.5"])("clamps %s minimal reasoning effort to low", async (modelId) => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-codex-stream-"));
@@ -523,6 +527,9 @@ describe("openai-codex streaming", () => {
 		["gpt-5.4", "priority", 2],
 		["gpt-5.5", "flex", 0.5],
 		["gpt-5.5", "priority", 2.5],
+		["gpt-6.1-sol", "fast", 2],
+		["gpt-6-sol", "priority", 2],
+		["gpt-6-luna", "fast", 2],
 		["gpt-5.6-sol", "priority", 2],
 	] as const)(
 		"uses the client-sent %s service tier for %s when Codex echoes default",
@@ -580,7 +587,7 @@ describe("openai-codex streaming", () => {
 				}
 				if (url === "https://chatgpt.com/backend-api/codex/responses") {
 					const body = JSON.parse(String(init?.body)) as { service_tier?: string };
-					expect(body.service_tier).toBe(serviceTier);
+					expect(body.service_tier).toBe(serviceTier === "fast" ? "priority" : serviceTier);
 					return new Response(stream, {
 						status: 200,
 						headers: { "content-type": "text/event-stream" },
@@ -1606,13 +1613,42 @@ describe("fast mode", () => {
 		};
 	}
 
+	it("preserves terminal safety classification from a native response.failed frame", async () => {
+		const message = "This request was blocked by our safety systems. Reason: Potentially unintended activity.";
+		global.fetch = vi.fn(
+			async () =>
+				new Response(
+					`data: ${JSON.stringify({ type: "response.failed", response: { error: { code: "bad_gateway", message } } })}\n\n`,
+					{ status: 200, headers: { "content-type": "text/event-stream" } },
+				),
+		) as typeof fetch;
+		const model = fastModeModel(
+			"openai-codex",
+			"gpt-6.1-sol",
+			"openai-codex-responses",
+		) as Model<"openai-codex-responses">;
+		const result = await streamOpenAICodexResponses(
+			model,
+			{ messages: [] },
+			{ apiKey: mockToken(), transport: "sse" },
+		).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Potentially unintended activity");
+		expect(
+			result.diagnostics?.find((diagnostic) => diagnostic.type === "provider_stream_failure")?.details,
+		).toMatchObject({ kind: "safety", providerErrorType: "bad_gateway" });
+	});
+
 	it.each([
 		{ provider: "openai-codex", id: "gpt-5.4", api: "openai-codex-responses" as Api, supported: true },
 		{ provider: "openai-codex", id: "gpt-5.5", api: "openai-codex-responses" as Api, supported: true },
 		{ provider: "openai-codex", id: "gpt-5.6-luna", api: "openai-codex-responses" as Api, supported: true },
+		{ provider: "openai-codex", id: "gpt-6.1-sol", api: "openai-codex-responses" as Api, supported: true },
+		{ provider: "openai-codex", id: "gpt-6-sol", api: "openai-codex-responses" as Api, supported: true },
+		{ provider: "openai-codex", id: "gpt-6-luna", api: "openai-codex-responses" as Api, supported: true },
 		{ provider: "openai-codex", id: "gpt-6-astra", api: "openai-codex-responses" as Api, supported: true },
-		{ provider: "openai-codex", id: "gpt-5.3-codex", api: "openai-codex-responses" as Api, supported: false },
-		{ provider: "openai-codex", id: "gpt-5.4-mini", api: "openai-codex-responses" as Api, supported: false },
+		{ provider: "openai-codex", id: "gpt-5.3-codex", api: "openai-codex-responses" as Api, supported: true },
+		{ provider: "openai-codex", id: "gpt-5.4-mini", api: "openai-codex-responses" as Api, supported: true },
 		{ provider: "openai", id: "gpt-5.1", api: "openai-responses" as Api, supported: false },
 		{ provider: "openai", id: "gpt-5.5", api: "openai-responses" as Api, supported: true },
 		{ provider: "github-copilot", id: "gpt-5.5", api: "openai-responses" as Api, supported: false },
@@ -1645,4 +1681,14 @@ describe("fast mode", () => {
 		const model = api ? fastModeModel(provider, id, api) : undefined;
 		expect(clampServiceTier(model, tier)).toBe(expected);
 	});
+});
+
+it.each([
+	["https://chatgpt.com/backend-api", "priority"],
+	["https://api.openai.com/v1", "fast"],
+	["https://example.com/backend-api", "fast"],
+	["http://chatgpt.com/backend-api", "fast"],
+] as const)("maps logical Fast only on the native OAuth endpoint %s", (baseUrl, expected) => {
+	expect(resolveCodexWireServiceTier("fast", baseUrl)).toBe(expected);
+	expect(resolveCodexWireServiceTier("priority", baseUrl)).toBe("priority");
 });

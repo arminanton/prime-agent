@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AgentContinueError, type AgentEvent, type AgentTool, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
+	extractStreamFailureInfo,
 	fauxAssistantMessage,
 	fauxThinking,
 	fauxToolCall,
@@ -378,6 +379,57 @@ describe("AgentSession retry and event characterization", () => {
 			expect(harness.session.isRetrying).toBe(false);
 		});
 	}
+
+	it.each(["prompt", "heartbeat"] as const)(
+		"stops explicit uncertain acceptance without retry or backup for %s",
+		async (mode) => {
+			const harness = await createHarness({
+				persistSession: true,
+				models: [{ id: "faux-1" }, { id: "faux-backup" }],
+				settings: {
+					providerBackupModel: "faux/faux-backup",
+					retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+				},
+			});
+			harnesses.push(harness);
+			const info = extractStreamFailureInfo(
+				Object.assign(new Error("Upstream may still be processing this request"), {
+					code: "upstream_acceptance_uncertain",
+					status: 504,
+					requestID: "req_uncertain",
+				}),
+			);
+			harness.setResponses([
+				{
+					...fauxAssistantMessage("", { stopReason: "error", errorMessage: "upstream_acceptance_uncertain" }),
+					diagnostics: [{ type: "provider_stream_failure", timestamp: Date.now(), details: { ...info } }],
+				},
+				fauxAssistantMessage("must not replay"),
+			]);
+			if (mode === "heartbeat") {
+				const store = AgentCronJobStore.forSessionArtifacts();
+				store.registerSessionArtifact(
+					harness.sessionManager.getSessionId(),
+					harness.sessionManager.getSessionArtifactDir()!,
+				);
+				const job = await store.createHeartbeat({
+					activeSessionId: "fixture",
+					sessionId: harness.sessionManager.getSessionId(),
+					sessionFile: harness.sessionManager.getSessionFile()!,
+					cwd: harness.tempDir,
+					scheduleText: "every 1h",
+					prompt: "continue",
+				});
+				await harness.session.promptHeartbeat(job, { source: "rpc" });
+			} else {
+				await harness.session.prompt("test");
+			}
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(harness.eventsOfType("auto_retry_start")).toEqual([]);
+			expect(harness.session.isRetrying).toBe(false);
+			expect(harness.session.model?.id).toBe("faux-1");
+		},
+	);
 
 	it("waits at least the provider-requested Retry-After delay before retrying", async () => {
 		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 } } });
