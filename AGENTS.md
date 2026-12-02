@@ -272,3 +272,13 @@ git pull --rebase && git push
 ### User override
 
 If the user instructions conflict with rules set out here, ask for confirmation that they want to override the rules. Only then execute their instructions.
+
+
+### Branching & Workspace Garbage Collection (`arminanton/prime-agent`)
+
+- **`main`** stays synced with upstream (`PrimeIntellect-ai/prime-agent`).
+- **`live`** (GitHub default) is the production branch used to build and activate `prime-agent` on `maria-vnic`.
+- **Strict GC rules:**
+  1. Keep **1 canonical clone per host** once active work is merged.
+  2. **Max 2 temporary `git worktree`s in parallel**; commit, push, and `git worktree remove` immediately after merge/activation.
+  3. Keep at most **2 installed releases (`active` + `1 rollback`)** under `~/.local/share/prime-agent/releases/` and delete `staged/` directories after activation.
