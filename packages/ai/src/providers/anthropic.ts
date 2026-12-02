@@ -854,6 +854,14 @@ function isAlwaysOnAdaptiveThinkingModel(modelId: string): boolean {
 }
 
 /**
+ * Claude Sonnet 5.5 rejects `thinking: {type: "disabled"}` with HTTP 400 and
+ * requires `thinking: {type: "between_tools"}` when thinking is turned off.
+ */
+function isBetweenToolsThinkingOffModel(modelId: string): boolean {
+	return modelId.includes("sonnet-5-5") || modelId.includes("sonnet-5.5");
+}
+
+/**
  * Check if a model supports adaptive thinking (Opus 4.6+, Sonnet 4.6)
  */
 function supportsAdaptiveThinking(modelId: string): boolean {
@@ -1206,7 +1214,9 @@ function buildParams(
 				};
 			}
 		} else if (options?.thinkingEnabled === false && !isAlwaysOnAdaptiveThinkingModel(model.id)) {
-			params.thinking = { type: "disabled" };
+			params.thinking = {
+				type: isBetweenToolsThinkingOffModel(model.id) ? "between_tools" : "disabled",
+			} as unknown as MessageCreateParamsStreaming["thinking"];
 		}
 	}
 

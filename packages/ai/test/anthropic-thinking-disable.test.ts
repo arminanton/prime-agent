@@ -132,6 +132,15 @@ describe("Anthropic thinking disable payload", () => {
 		expect(payload.output_config).toBeUndefined();
 	});
 
+	it("sends thinking.type=between_tools for Claude Sonnet 5.5 when thinking is off (#4327)", async () => {
+		const base = getFixtureModel<"anthropic-messages">("anthropic", "claude-sonnet-4-6")!;
+		const sonnet55: Model<"anthropic-messages"> = { ...base, id: "claude-sonnet-5-5", reasoning: true };
+		const payload = await capturePayload(sonnet55);
+
+		expect(payload.thinking).toEqual({ type: "between_tools" });
+		expect(payload.output_config).toBeUndefined();
+	});
+
 	it("drops temperature for Claude Fable 5 (sampling params are rejected)", async () => {
 		const payload = await capturePayload(getModel("anthropic", "claude-fable-5")!, { temperature: 0.5 });
 
